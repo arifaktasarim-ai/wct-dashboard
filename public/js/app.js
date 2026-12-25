@@ -249,6 +249,8 @@ let state = {
   ekipmanlar: [],
   ekipmanArizaKayitlari: [],
   kalibrasyonListeAcik: false,
+  personelOzetFiltre: { donem: 'ay', bolum: '', arama: '' },
+  ozetPersonelAy: [],
   kapaliFiltre: { arama: '', durum: '', sahibi: '', baslangic: '', bitis: '' },
   pdfOnizlemeCache: {},
   ekipmanArizaFiltre: { durum: { acik: true, kapali: true }, baslangic: '', bitis: '', arama: '' },
@@ -1294,6 +1296,23 @@ async function renderKatilimSection() {
       <label>Gün: <select id="katilimGunSelect">${dayOptionsHtml}</select></label>
       <span class="modal-save-status" id="katilimSaveStatus"></span>
     </div>
+    <div class="katilim-toolbar katilim-rapor-toolbar">
+      <strong style="font-size:13px;color:var(--navy);">📄 Katılım Raporu:</strong>
+      <label>Kapsam:
+        <select id="katilimRaporKapsam">
+          <option value="gun">Günlük Liste (seçili gün)</option>
+          <option value="ay">Aylık Rapor (${MONTHS_TR[state.month - 1]} ${state.year})</option>
+        </select>
+      </label>
+      <label>Bölüm / Görev Yeri:
+        <select id="katilimRaporBolum">
+          <option value="">Tümü</option>
+          ${[...new Set((state.personelList || []).map(p => p.departman || 'Belirtilmemiş'))].sort((x, y) => x.localeCompare(y, 'tr')).map(b => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join('')}
+        </select>
+      </label>
+      <button type="button" class="btn-small" id="katilimRaporExcelBtn">⬇ Excel İndir</button>
+      <button type="button" class="btn-small" id="katilimRaporPdfBtn">🖨 PDF / Yazdır</button>
+    </div>
     <div id="katilimTableWrap"><p style="color:#6b7280;">Yükleniyor…</p></div>
     <button type="button" class="btn-primary" id="katilimKaydetBtn" style="margin-top:14px;">Katılımı Kaydet</button>
   `;
@@ -1304,8 +1323,232 @@ async function renderKatilimSection() {
   });
 
   document.getElementById('katilimKaydetBtn').addEventListener('click', saveKatilim);
+  document.getElementById('katilimRaporExcelBtn').addEventListener('click', () => katilimRaporuCikar('excel'));
+  document.getElementById('katilimRaporPdfBtn').addEventListener('click', () => katilimRaporuCikar('pdf'));
 
   await loadAndRenderKatilimTable();
+}
+
+// ================== KATILIM RAPORU (Excel / PDF) ==================
+// "Gunluk Liste": secili gunun katilim listesi. "Aylik Rapor": her personel icin
+// aylik ozet + gun-gun katilim cizelgesi. Izin/rapor suresi icindeki (kilitli)
+// gunler de ekrandaki mantikla ayni sekilde "izinli" sayilir.
+
+// Bir personelin belirli gundeki etkin katilim durumu (kayit yoksa null)
+function katilimEtkinGunDurumu(personId, monthData, gun) {
+  const kilit = computeKatilimKilit(personId, monthData, gun);
+  if (kilit) {
+    return {
+      durum: 'izinli',
+      extra: { izinGun: kilit.izinGun, raporGun: kilit.raporGun, izinTuru: kilit.izinTuru, aciklama: kilit.aciklama },
+      devam: true,
+      anchorDay: kilit.anchorDay
+    };
+  }
+  const entry = (monthData[gun] || {})[personId];
+  const durum = getKatilimDurum(entry);
+  if (!durum) return null;
+  return { durum, extra: getKatilimExtra(entry), devam: false, anchorDay: gun };
+}
+
+function katilimDurumKodu(d) {
+  if (!d) return '';
+  if (d.durum === 'katildi') return 'K';
+  if (d.durum === 'katilmadi') return 'Y';
+  if (d.durum === 'izinli') {
+    const iz = d.extra.izinGun > 0, rp = d.extra.raporGun > 0;
+    if (iz && rp) return 'İ/R';
+    if (rp) return 'R';
+    return 'İ';
+  }
+  return '';
+}
+
+function katilimDurumMetni(d) {
+  if (!d) return 'Kayıt yok';
+  if (d.durum === 'katildi') return 'Katıldı';
+  if (d.durum === 'katilmadi') return 'Katılmadı';
+  const kod = katilimDurumKodu(d);
+  return kod === 'R' ? 'Raporlu' : (kod === 'İ/R' ? 'İzinli + Raporlu' : 'İzinli');
+}
+
+const KATILIM_KOD_RENK = { 'K': '#d1fae5', 'Y': '#fee2e2', 'İ': '#fef3c7', 'R': '#fde68a', 'İ/R': '#fde68a' };
+
+async function katilimRaporuVerisiOlustur() {
+  const kapsam = document.getElementById('katilimRaporKapsam').value;
+  const bolum = document.getElementById('katilimRaporBolum').value;
+  const yearMonth = `${state.year}-${String(state.month).padStart(2, '0')}`;
+  const res = await fetch(`/api/katilim/${yearMonth}`);
+  if (!res.ok) throw new Error('Katılım verisi alınamadı.');
+  const monthData = await res.json();
+  const personel = (state.personelList || []).filter(p => !bolum || (p.departman || 'Belirtilmemiş') === bolum);
+  const toplamGun = daysInMonth(state.year, state.month);
+  const ayAdi = `${MONTHS_TR[state.month - 1]} ${state.year}`;
+  const bolumNotu = bolum ? ` — ${bolum}` : '';
+  const tablolar = [];
+  let baslik, dosyaAdi;
+
+  if (kapsam === 'gun') {
+    const gun = state.katilimGun;
+    const gunMetni = `${String(gun).padStart(2, '0')} ${ayAdi}`;
+    baslik = `WCT Katılım Listesi — ${gunMetni}${bolumNotu}`;
+    dosyaAdi = `katilim-listesi-${yearMonth}-${String(gun).padStart(2, '0')}`;
+    const sayac = { katildi: 0, katilmadi: 0, izinli: 0, yok: 0 };
+    const satirlar = personel.map(p => {
+      const d = katilimEtkinGunDurumu(p.id, monthData, gun);
+      sayac[d ? d.durum : 'yok']++;
+      const ek = d ? d.extra : null;
+      const izinTuru = d && d.durum === 'izinli' ? (KATILIM_IZIN_TURU_ETIKET[ek.izinTuru] || 'Tam Gün') : '';
+      const aciklama = d && d.durum === 'izinli'
+        ? [ek.aciklama, d.devam ? `${String(d.anchorDay).padStart(2, '0')}. günden devam eden izin/rapor` : ''].filter(Boolean).join(' — ')
+        : '';
+      return [p.ad, p.departman || 'Belirtilmemiş', katilimDurumMetni(d), izinTuru,
+              d && d.durum === 'izinli' ? ek.izinGun : '', d && d.durum === 'izinli' ? ek.raporGun : '', aciklama,
+              katilimDurumKodu(d)];
+    });
+    tablolar.push({
+      baslik: 'Katılım Listesi',
+      kolonlar: ['Personel', 'Bölüm / Görev Yeri', 'Durum', 'İzin Türü', 'İzin (gün)', 'Rapor (gün)', 'Açıklama'],
+      satirlar: satirlar.map(s => s.slice(0, 7)),
+      renkKolonu: 2,
+      renkler: satirlar.map(s => KATILIM_KOD_RENK[s[7]] || ''),
+      toplam: null
+    });
+    return { baslik, dosyaAdi, tablolar, altNot: `Özet: ${sayac.katildi} katıldı · ${sayac.katilmadi} katılmadı · ${sayac.izinli} izinli/raporlu · ${sayac.yok} kayıt yok (toplam ${personel.length} personel).` };
+  }
+
+  baslik = `WCT Katılım Aylık Raporu — ${ayAdi}${bolumNotu}`;
+  dosyaAdi = `katilim-raporu-${yearMonth}`;
+  const ozetSatirlari = [];
+  const cizelge = [];
+  const genel = { katildi: 0, katilmadi: 0, izinli: 0, izin: 0, rapor: 0, kayit: 0 };
+  personel.forEach(p => {
+    const s = { katildi: 0, katilmadi: 0, izinli: 0, izin: 0, rapor: 0 };
+    const kodlar = [];
+    for (let g = 1; g <= toplamGun; g++) {
+      const d = katilimEtkinGunDurumu(p.id, monthData, g);
+      kodlar.push(katilimDurumKodu(d));
+      if (!d) continue;
+      if (d.durum === 'katildi') s.katildi++;
+      else if (d.durum === 'katilmadi') s.katilmadi++;
+      else if (d.durum === 'izinli') {
+        s.izinli++;
+        if (!d.devam) { s.izin += d.extra.izinGun; s.rapor += d.extra.raporGun; } // Ozet sayfasiyla ayni toplama yontemi
+      }
+    }
+    const kayit = s.katildi + s.katilmadi + s.izinli;
+    const oran = (s.katildi + s.katilmadi) > 0 ? Math.round((s.katildi / (s.katildi + s.katilmadi)) * 100) : null;
+    ozetSatirlari.push([p.ad, p.departman || 'Belirtilmemiş', s.katildi, s.katilmadi, s.izinli, s.izin, s.rapor, kayit, oran === null ? '-' : '%' + oran]);
+    cizelge.push({ ad: p.ad, kodlar });
+    genel.katildi += s.katildi; genel.katilmadi += s.katilmadi; genel.izinli += s.izinli;
+    genel.izin += s.izin; genel.rapor += s.rapor; genel.kayit += kayit;
+  });
+  const genelOran = (genel.katildi + genel.katilmadi) > 0 ? '%' + Math.round((genel.katildi / (genel.katildi + genel.katilmadi)) * 100) : '-';
+  tablolar.push({
+    baslik: 'Personel Bazlı Aylık Özet',
+    kolonlar: ['Personel', 'Bölüm / Görev Yeri', 'Katıldı (gün)', 'Katılmadı (gün)', 'İzinli/Raporlu (gün)', 'İzin (gün)', 'Rapor (gün)', 'Kayıt Girilen Gün', 'Katılım Oranı'],
+    satirlar: ozetSatirlari,
+    toplam: ['TOPLAM', '', genel.katildi, genel.katilmadi, genel.izinli, genel.izin, genel.rapor, genel.kayit, genelOran]
+  });
+  const gunKolonlari = Array.from({ length: toplamGun }, (_, i) => String(i + 1));
+  tablolar.push({
+    baslik: 'Gün Gün Katılım Çizelgesi',
+    kolonlar: ['Personel', ...gunKolonlari],
+    satirlar: cizelge.map(c => [c.ad, ...c.kodlar]),
+    hucreRenkleri: true,
+    dar: true,
+    toplam: null
+  });
+  return {
+    baslik, dosyaAdi, tablolar,
+    altNot: 'Çizelge: K = Katıldı · Y = Katılmadı · İ = İzinli · R = Raporlu · İ/R = İzinli + Raporlu · boş = kayıt girilmemiş. Katılım oranı = Katıldı / (Katıldı + Katılmadı); izinli günler orana dahil değildir. İzin/Rapor (gün) toplamları Özet sayfasıyla aynı yöntemle (girilen gün sayısı) hesaplanır.'
+  };
+}
+
+function katilimRaporTabloHtml(t) {
+  const hucre = (deger, i, satirIdx, satir) => {
+    let stil = '';
+    if (t.hucreRenkleri && i > 0) stil = KATILIM_KOD_RENK[deger] ? ` style="background:${KATILIM_KOD_RENK[deger]};text-align:center;"` : ' style="text-align:center;"';
+    if (t.renkKolonu === i && t.renkler && t.renkler[satirIdx]) stil = ` style="background:${t.renkler[satirIdx]};"`;
+    return `<td${stil}>${escapeHtml(String(deger))}</td>`;
+  };
+  return `
+    <h2 style="font-size:14px;margin:18px 0 6px 0;">${escapeHtml(t.baslik)}</h2>
+    <table class="${t.dar ? 'dar' : ''}" border="1" cellspacing="0" cellpadding="4">
+      <thead><tr>${t.kolonlar.map(k => `<th>${escapeHtml(k)}</th>`).join('')}</tr></thead>
+      <tbody>
+        ${t.satirlar.length === 0 ? `<tr><td colspan="${t.kolonlar.length}">Kayıt yok</td></tr>` : t.satirlar.map((s, si) => `<tr>${s.map((d, i) => hucre(d, i, si, s)).join('')}</tr>`).join('')}
+        ${t.toplam && t.satirlar.length ? `<tr>${t.toplam.map(d => `<td><b>${escapeHtml(String(d))}</b></td>`).join('')}</tr>` : ''}
+      </tbody>
+    </table>`;
+}
+
+async function katilimRaporuCikar(format) {
+  const excelBtn = document.getElementById('katilimRaporExcelBtn');
+  const pdfBtn = document.getElementById('katilimRaporPdfBtn');
+  let rapor;
+  [excelBtn, pdfBtn].forEach(b => { if (b) b.disabled = true; });
+  try {
+    rapor = await katilimRaporuVerisiOlustur();
+  } catch (err) {
+    alert('⚠ ' + err.message);
+    return;
+  } finally {
+    [excelBtn, pdfBtn].forEach(b => { if (b) b.disabled = false; });
+  }
+  const govde = rapor.tablolar.map(katilimRaporTabloHtml).join('');
+  const olusturma = new Date().toLocaleString('tr-TR');
+
+  if (format === 'excel') {
+    const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+      <head><meta charset="UTF-8"></head>
+      <body>
+        <h1 style="font-size:16px;">${escapeHtml(rapor.baslik)}</h1>
+        <p>Oluşturulma: ${olusturma}</p>
+        ${govde}
+        <p>${escapeHtml(rapor.altNot)}</p>
+      </body></html>`;
+    const blob = new Blob(['\ufeff' + html], { type: 'application/vnd.ms-excel;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${rapor.dosyaAdi}.xls`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    return;
+  }
+
+  const win = window.open('', '_blank');
+  if (!win) { alert('PDF için yeni pencere açılamadı. Tarayıcınızın açılır pencere engelleyicisini kontrol edin.'); return; }
+  win.document.write(`<html>
+    <head>
+      <meta charset="UTF-8">
+      <title>${escapeHtml(rapor.baslik)}</title>
+      <style>
+        @page { size: A4 landscape; margin: 10mm; }
+        body { font-family: Arial, sans-serif; color: #1b2a4a; }
+        h1 { font-size: 18px; margin: 0 0 4px 0; }
+        p { font-size: 12px; color: #6b7280; margin: 0 0 8px 0; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { border: 1px solid #d1d5db; padding: 5px 7px; font-size: 12px; text-align: left; }
+        th { background: #f3f4f6; }
+        table.dar th, table.dar td { padding: 3px 2px; font-size: 9.5px; }
+        table.dar th:first-child, table.dar td:first-child { white-space: nowrap; padding: 3px 6px; }
+        tr { page-break-inside: avoid; }
+      </style>
+    </head>
+    <body>
+      <h1>${escapeHtml(rapor.baslik)}</h1>
+      <p>Oluşturulma: ${olusturma}</p>
+      ${govde}
+      <p style="margin-top:12px;">${escapeHtml(rapor.altNot)}</p>
+    </body>
+    </html>`);
+  win.document.close();
+  win.focus();
+  setTimeout(() => { win.print(); }, 300);
 }
 
 // Katilim verisi eski surumde duz string ('katildi'/'katilmadi'/'izinli') idi.
@@ -2241,6 +2484,7 @@ async function renderOzet() {
   }
 
   const personRows = Object.values(personSummary);
+  state.ozetPersonelAy = personRows; // Personel Bazli Ozet blogunun (donem secimi / disa aktarma) "Secili Ay" verisi
   let personTableHtml = '';
   let bolumTableHtml = '';
   if (personRows.length === 0) {
@@ -2483,7 +2727,7 @@ async function renderOzet() {
     personel: `
       <details class="ozet-details ozet-details-full" open>
         <summary>Personel Bazlı Özet <span class="ozet-count-badge">${personRows.length}</span></summary>
-        <div class="ozet-details-body">${personTableHtml}</div>
+        <div class="ozet-details-body">${personRows.length === 0 ? personTableHtml : personelOzetBlokHtml()}</div>
       </details>`
   };
   const kartBolumleri = {
@@ -2561,6 +2805,7 @@ async function renderOzet() {
 
   initAsdSapmaBlok();
   initEkipmanArizaBlok();
+  initPersonelOzetBlok();
   duyuruPdfOnizlemeleriniDoldur(container);
   ozetTamEkranButonlariEkle(container);
 }
@@ -2927,6 +3172,200 @@ async function deleteAction(id) {
   if (!confirm('Bu aksiyonu silmek istediğinize emin misiniz?')) return;
   await fetch(`/api/actions/${id}`, { method: 'DELETE' });
   loadActions();
+}
+
+// ================== PERSONEL BAZLI OZET: DONEM SECIMI + LISTELEME + DISA AKTARMA ==================
+// Her personel icin Kaza, Ramak Kala, See Card, ASD, Sapma, Fazla Mesai, Eksik/Izinli
+// (Teslimat), Izinli (gun) ve Raporlu (gun) degerlerini secilen donem icin listeler;
+// gorunen liste Excel veya PDF olarak disa aktarilabilir.
+const PERSONEL_OZET_KOLONLAR = [
+  { key: 'kaza', baslik: 'Kaza' },
+  { key: 'ramakKala', baslik: 'Ramak Kala' },
+  { key: 'seeCard', baslik: 'See Card' },
+  { key: 'asd', baslik: 'ASD' },
+  { key: 'sapma', baslik: 'Sapma' },
+  { key: 'fazlaMesaiSaat', baslik: 'Fazla Mesai (saat)' },
+  { key: 'izinliGun', baslik: 'Eksik/İzinli (Teslimat)' },
+  { key: 'izinGunKatilim', baslik: 'İzinli (gün)' },
+  { key: 'raporGunKatilim', baslik: 'Raporlu (gün)' }
+];
+
+function personelOzetDonemEtiketi(donem) {
+  if (donem === 'yil') return `${state.year} Yılı (Ocak–Aralık toplamı)`;
+  if (donem === 'tum') return 'Tüm Zamanlar';
+  return `${MONTHS_TR[state.month - 1]} ${state.year}`;
+}
+
+function personelOzetSatirlari() {
+  const f = state.personelOzetFiltre;
+  let satirlar;
+  if (f.donem === 'ay') {
+    satirlar = state.ozetPersonelAy || [];
+  } else {
+    const yil = f.donem === 'yil' ? String(state.year) : null;
+    satirlar = (state.personelList || []).map(p => {
+      const t = summarizePersonBreakdown(p.id, yil).totals;
+      const k = summarizeKatilimBreakdown(p.id, yil);
+      return { id: p.id, ad: p.ad, departman: p.departman || 'Belirtilmemiş', ...t, izinGunKatilim: k.izinGun, raporGunKatilim: k.raporGun };
+    });
+  }
+  const q = (f.arama || '').trim().toLowerCase();
+  return satirlar.filter(r => (!f.bolum || r.departman === f.bolum) && (!q || (r.ad || '').toLowerCase().includes(q)));
+}
+
+function personelOzetToplam(satirlar) {
+  const t = {};
+  PERSONEL_OZET_KOLONLAR.forEach(k => { t[k.key] = satirlar.reduce((s, r) => s + (Number(r[k.key]) || 0), 0); });
+  return t;
+}
+
+function personelOzetTabloHtml(satirlar) {
+  if (satirlar.length === 0) {
+    return `<p style="color:#6b7280;">Filtreye uyan personel yok.</p>`;
+  }
+  const top = personelOzetToplam(satirlar);
+  return `
+    <div style="overflow-x:auto;">
+    <table class="actions-table">
+      <thead>
+        <tr><th>Personel</th>${PERSONEL_OZET_KOLONLAR.map(k => `<th>${k.baslik}</th>`).join('')}</tr>
+      </thead>
+      <tbody>
+        ${satirlar.map(r => `
+          <tr class="${r.kaza > 0 ? 'row-alert' : ''}">
+            <td><button type="button" class="person-name-link" data-person-detail="${r.id}">${escapeHtml(r.ad)}</button></td>
+            ${PERSONEL_OZET_KOLONLAR.map(k => k.key === 'kaza'
+              ? `<td class="${r.kaza > 0 ? 'cell-alert' : ''}">${r.kaza}${r.kaza > 0 ? ' ⚠' : ''}</td>`
+              : `<td>${r[k.key]}</td>`).join('')}
+          </tr>
+        `).join('')}
+        <tr class="ozet-total-row">
+          <td>TOPLAM</td>${PERSONEL_OZET_KOLONLAR.map(k => `<td>${top[k.key]}</td>`).join('')}
+        </tr>
+      </tbody>
+    </table>
+    </div>`;
+}
+
+function personelOzetBlokHtml() {
+  const f = state.personelOzetFiltre;
+  const bolumler = [...new Set((state.ozetPersonelAy || []).map(r => r.departman))].sort((x, y) => x.localeCompare(y, 'tr'));
+  return `
+    <div class="asd-sapma-filtre" style="margin-bottom:12px;">
+      <div class="form-row">
+        <label>Dönem
+          <select id="personelOzetDonem">
+            <option value="ay" ${f.donem === 'ay' ? 'selected' : ''}>Seçili Ay (${personelOzetDonemEtiketi('ay')})</option>
+            <option value="yil" ${f.donem === 'yil' ? 'selected' : ''}>Seçili Yıl (${personelOzetDonemEtiketi('yil')})</option>
+            <option value="tum" ${f.donem === 'tum' ? 'selected' : ''}>Tüm Zamanlar</option>
+          </select>
+        </label>
+        <label>Bölüm / Görev Yeri
+          <select id="personelOzetBolum">
+            <option value="">Tümü</option>
+            ${bolumler.map(b => `<option value="${escapeHtml(b)}" ${f.bolum === b ? 'selected' : ''}>${escapeHtml(b)}</option>`).join('')}
+          </select>
+        </label>
+        <label>Personel Ara
+          <input type="text" id="personelOzetArama" placeholder="Ad soyad" value="${escapeHtml(f.arama || '')}">
+        </label>
+      </div>
+      <div class="asd-sapma-filtre-row" style="gap:8px;">
+        <button type="button" class="btn-small" id="personelOzetExcelBtn">⬇ Excel İndir</button>
+        <button type="button" class="btn-small" id="personelOzetPdfBtn">🖨 PDF / Yazdır</button>
+      </div>
+    </div>
+    <div id="personelOzetTabloWrap">${personelOzetTabloHtml(personelOzetSatirlari())}</div>`;
+}
+
+function personelOzetTabloYenile() {
+  const wrap = document.getElementById('personelOzetTabloWrap');
+  if (!wrap) return;
+  wrap.innerHTML = personelOzetTabloHtml(personelOzetSatirlari());
+  wrap.querySelectorAll('[data-person-detail]').forEach(btn => {
+    btn.addEventListener('click', () => openPersonDetailModal(btn.dataset.personDetail));
+  });
+}
+
+function initPersonelOzetBlok() {
+  const donem = document.getElementById('personelOzetDonem');
+  if (!donem) return; // blok yok (personel eklenmemis)
+  const f = state.personelOzetFiltre;
+  donem.addEventListener('change', () => { f.donem = donem.value; personelOzetTabloYenile(); });
+  document.getElementById('personelOzetBolum').addEventListener('change', (e) => { f.bolum = e.target.value; personelOzetTabloYenile(); });
+  document.getElementById('personelOzetArama').addEventListener('input', (e) => { f.arama = e.target.value; personelOzetTabloYenile(); });
+  document.getElementById('personelOzetExcelBtn').addEventListener('click', exportPersonelOzetExcel);
+  document.getElementById('personelOzetPdfBtn').addEventListener('click', exportPersonelOzetPdf);
+}
+
+// Disa aktarilan tablo: ekrandaki liste + Bolum/Gorev Yeri sutunu + TOPLAM satiri
+function personelOzetDisaAktarmaTablosu() {
+  const satirlar = personelOzetSatirlari();
+  const top = personelOzetToplam(satirlar);
+  const baslik = `<tr><th>Personel</th><th>Bölüm / Görev Yeri</th>${PERSONEL_OZET_KOLONLAR.map(k => `<th>${k.baslik}</th>`).join('')}</tr>`;
+  const govde = satirlar.map(r => `<tr><td>${escapeHtml(r.ad)}</td><td>${escapeHtml(r.departman || '')}</td>${PERSONEL_OZET_KOLONLAR.map(k => `<td>${r[k.key]}</td>`).join('')}</tr>`).join('');
+  const toplam = `<tr><td><b>TOPLAM</b></td><td></td>${PERSONEL_OZET_KOLONLAR.map(k => `<td><b>${top[k.key]}</b></td>`).join('')}</tr>`;
+  return { satirSayisi: satirlar.length, kolonSayisi: PERSONEL_OZET_KOLONLAR.length + 2, baslik, govde, toplam };
+}
+
+function exportPersonelOzetExcel() {
+  const t = personelOzetDisaAktarmaTablosu();
+  const etiket = personelOzetDonemEtiketi(state.personelOzetFiltre.donem);
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+    <head><meta charset="UTF-8"></head>
+    <body>
+      <table border="1">
+        <thead>
+          <tr><th colspan="${t.kolonSayisi}">Personel Bazlı Özet — ${escapeHtml(etiket)}</th></tr>
+          ${t.baslik}
+        </thead>
+        <tbody>${t.govde || `<tr><td colspan="${t.kolonSayisi}">Kayıt yok</td></tr>`}${t.satirSayisi ? t.toplam : ''}</tbody>
+      </table>
+    </body>
+    </html>`;
+  const blob = new Blob(['\ufeff' + html], { type: 'application/vnd.ms-excel;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `personel-ozet-${state.personelOzetFiltre.donem}-${todayStampForFile()}.xls`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function exportPersonelOzetPdf() {
+  const t = personelOzetDisaAktarmaTablosu();
+  const etiket = personelOzetDonemEtiketi(state.personelOzetFiltre.donem);
+  const win = window.open('', '_blank');
+  if (!win) { alert('PDF için yeni pencere açılamadı. Tarayıcınızın açılır pencere engelleyicisini kontrol edin.'); return; }
+  win.document.write(`<html>
+    <head>
+      <meta charset="UTF-8">
+      <title>Personel Bazlı Özet</title>
+      <style>
+        @page { size: A4 landscape; margin: 12mm; }
+        body { font-family: Arial, sans-serif; color: #1b2a4a; }
+        h1 { font-size: 18px; margin: 0 0 4px 0; }
+        p { font-size: 12px; color: #6b7280; margin: 0 0 12px 0; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { border: 1px solid #d1d5db; padding: 6px 8px; font-size: 12px; text-align: left; }
+        th { background: #f3f4f6; }
+        td:not(:first-child):not(:nth-child(2)), th:not(:first-child):not(:nth-child(2)) { text-align: center; }
+      </style>
+    </head>
+    <body>
+      <h1>Personel Bazlı Özet — ${escapeHtml(etiket)}</h1>
+      <p>Oluşturulma: ${new Date().toLocaleString('tr-TR')} — ${t.satirSayisi} personel</p>
+      <table>
+        <thead>${t.baslik}</thead>
+        <tbody>${t.govde || `<tr><td colspan="${t.kolonSayisi}" style="text-align:center;">Kayıt yok</td></tr>`}${t.satirSayisi ? t.toplam : ''}</tbody>
+      </table>
+    </body>
+    </html>`);
+  win.document.close();
+  win.focus();
+  setTimeout(() => { win.print(); }, 300);
 }
 
 // ================== ASD / SAPMA KAYITLARI (Ozet sayfasi: filtre + disa aktarma) ==================

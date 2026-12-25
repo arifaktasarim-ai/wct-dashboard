@@ -70,7 +70,7 @@ app.use(
 // SURUM
 // ============================================================
 
-const APP_VERSION = 'v2026-10-17-1';
+const APP_VERSION = 'v2026-12-25-1';
 
 app.get('/api/version', (req, res) => {
   res.json({
