@@ -3282,28 +3282,8 @@ function personelOzetTabloHtml(satirlar) {
 }
 
 function personelOzetBlokHtml() {
-  const f = state.personelOzetFiltre;
-  const bolumler = [...new Set((state.ozetPersonelAy || []).map(r => r.departman))].sort((x, y) => x.localeCompare(y, 'tr'));
   return `
     <div class="asd-sapma-filtre" style="margin-bottom:12px;">
-      <div class="form-row">
-        <label>Dönem
-          <select id="personelOzetDonem">
-            <option value="ay" ${f.donem === 'ay' ? 'selected' : ''}>Seçili Ay (${personelOzetDonemEtiketi('ay')})</option>
-            <option value="yil" ${f.donem === 'yil' ? 'selected' : ''}>Seçili Yıl (${personelOzetDonemEtiketi('yil')})</option>
-            <option value="tum" ${f.donem === 'tum' ? 'selected' : ''}>Tüm Zamanlar</option>
-          </select>
-        </label>
-        <label>Bölüm / Görev Yeri
-          <select id="personelOzetBolum">
-            <option value="">Tümü</option>
-            ${bolumler.map(b => `<option value="${escapeHtml(b)}" ${f.bolum === b ? 'selected' : ''}>${escapeHtml(b)}</option>`).join('')}
-          </select>
-        </label>
-        <label>Personel Ara
-          <input type="text" id="personelOzetArama" placeholder="Ad soyad" value="${escapeHtml(f.arama || '')}">
-        </label>
-      </div>
       <div class="asd-sapma-filtre-row" style="gap:8px;">
         <button type="button" class="btn-small" id="personelOzetExcelBtn">⬇ Özet Excel</button>
         <button type="button" class="btn-small" id="personelOzetPdfBtn">🖨 Özet PDF</button>
@@ -3317,7 +3297,7 @@ function personelOzetBlokHtml() {
         <button type="button" class="btn-small" id="personelDetayExcelBtn">⬇ Detaylı Excel</button>
         <button type="button" class="btn-small" id="personelDetayPdfBtn">🖨 Detaylı PDF</button>
       </div>
-      <div class="category-hedef" style="margin:6px 0 0 0;padding:0;border:none;">Detaylı rapor; yukarıdaki Dönem, Bölüm ve Personel Ara seçimlerine göre, her kaydı tarihi, saati/günü ve nedeni (açıklaması) ile listeler.</div>
+      <div class="category-hedef" style="margin:6px 0 0 0;padding:0;border:none;">Detaylı rapor, sayfanın üstündeki ay seçimine göre tüm personelin her kaydını tarihi, saati/günü ve nedeni (açıklaması) ile listeler.</div>
     </div>
     <div id="personelOzetTabloWrap">${personelOzetTabloHtml(personelOzetSatirlari())}</div>`;
 }
@@ -3332,12 +3312,9 @@ function personelOzetTabloYenile() {
 }
 
 function initPersonelOzetBlok() {
-  const donem = document.getElementById('personelOzetDonem');
-  if (!donem) return; // blok yok (personel eklenmemis)
-  const f = state.personelOzetFiltre;
-  donem.addEventListener('change', () => { f.donem = donem.value; personelOzetTabloYenile(); });
-  document.getElementById('personelOzetBolum').addEventListener('change', (e) => { f.bolum = e.target.value; personelOzetTabloYenile(); });
-  document.getElementById('personelOzetArama').addEventListener('input', (e) => { f.arama = e.target.value; personelOzetTabloYenile(); });
+  if (!document.getElementById('personelOzetExcelBtn')) return; // blok yok (personel eklenmemis)
+  // Donem / bolum / personel filtreleri kaldirildi: her zaman secili ay ve tum personel
+  Object.assign(state.personelOzetFiltre, { donem: 'ay', bolum: '', arama: '' });
   document.getElementById('personelOzetExcelBtn').addEventListener('click', exportPersonelOzetExcel);
   document.getElementById('personelOzetPdfBtn').addEventListener('click', exportPersonelOzetPdf);
   document.getElementById('personelDetayExcelBtn').addEventListener('click', () => personelDetayRaporuCikar('excel'));
