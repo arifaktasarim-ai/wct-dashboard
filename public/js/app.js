@@ -3600,8 +3600,9 @@ function asdSapmaDurum(kayit) {
   return baglı.durum === 'Devam ediyor' ? 'acik' : 'kapali';
 }
 
-function getFilteredAsdSapmaKayitlari() {
-  const f = state.asdSapmaFiltre;
+function getFilteredAsdSapmaKayitlari(turDurumOverride) {
+  // turDurumOverride verilirse (detayli rapor) tur/durum secimi onun yerine gecer; tarih/numara/hammadde/parti filtreleri aynen uygulanir
+  const f = turDurumOverride ? Object.assign({}, state.asdSapmaFiltre, turDurumOverride) : state.asdSapmaFiltre;
   return (state.asdSapmaKayitlari || []).filter(k => {
     const tur = k.tur === 'sapma' ? 'sapma' : 'asd';
     if (!f.tur[tur]) return false;
@@ -3690,6 +3691,19 @@ function asdSapmaBlokHtml() {
           <button type="button" class="btn-small" id="asdSapmaPdfBtn">⬇ PDF İndir</button>
           <button type="button" class="icon-btn danger" id="asdSapmaYetimTemizleBtn" title="Kayıt defterinden silinmiş ama Personel Bazlı Özet'te sayılmaya devam eden eski ASD/Sapma öğelerini temizler.">🧹 Yetim Kayıtları Temizle</button>
         </div>
+        <div class="asd-sapma-export-row" style="margin-top:10px;align-items:center;">
+          <strong style="font-size:13px;color:var(--navy);">📋 Detaylı Rapor:</strong>
+          <select id="asdSapmaDetayKategori">
+            <option value="tumu">Tüm başlıklar (Açık/Kapalı ASD + Açık/Kapalı Sapma)</option>
+            <option value="acikAsd">Açık ASD'ler</option>
+            <option value="kapaliAsd">Kapalı ASD'ler</option>
+            <option value="acikSapma">Açık Sapmalar</option>
+            <option value="kapaliSapma">Kapalı Sapmalar</option>
+          </select>
+          <button type="button" class="btn-small" id="asdSapmaDetayExcelBtn">⬇ Detaylı Excel</button>
+          <button type="button" class="btn-small" id="asdSapmaDetayPdfBtn">🖨 Detaylı PDF</button>
+        </div>
+        <div class="category-hedef" style="margin:6px 0 0 0;padding:0;border:none;">Detaylı rapor her kaydı açıklamaları, aksiyon sorumlusu, termin, kapatma nedeni ve süre bilgisiyle listeler. Yukarıdaki Tarih Aralığı, Numara, Hammadde ve Parti No filtrelerini uygular; ASD/Sapma ve Açık/Kapalı seçimi yerine buradaki başlık seçimi kullanılır.</div>
       </div>
     </details>
     <table class="actions-table">
@@ -3749,6 +3763,8 @@ function initAsdSapmaBlok() {
 
   excelBtn.addEventListener('click', exportAsdSapmaExcel);
   pdfBtn.addEventListener('click', exportAsdSapmaPdf);
+  document.getElementById('asdSapmaDetayExcelBtn').addEventListener('click', () => asdSapmaDetayRaporuCikar('excel'));
+  document.getElementById('asdSapmaDetayPdfBtn').addEventListener('click', () => asdSapmaDetayRaporuCikar('pdf'));
 
   const yetimBtn = document.getElementById('asdSapmaYetimTemizleBtn');
   if (yetimBtn) yetimBtn.addEventListener('click', temizleYetimAsdSapma);
@@ -3894,6 +3910,79 @@ function todayStampForFile() {
   const d = new Date();
   const pad = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// ---- ASD / Sapma DETAYLI RAPOR (acik/kapali ayri basliklar, aciklama + aksiyon + sure bilgisiyle) ----
+const ASD_SAPMA_DETAY_BASLIKLARI = [
+  { key: 'acikAsd', ad: "Açık ASD'ler", tur: 'asd', durum: 'acik' },
+  { key: 'kapaliAsd', ad: "Kapalı ASD'ler", tur: 'asd', durum: 'kapali' },
+  { key: 'acikSapma', ad: 'Açık Sapmalar', tur: 'sapma', durum: 'acik' },
+  { key: 'kapaliSapma', ad: 'Kapalı Sapmalar', tur: 'sapma', durum: 'kapali' }
+];
+
+function asdSapmaDetayRaporuCikar(format) {
+  const secim = document.getElementById('asdSapmaDetayKategori').value;
+  const baslikTanimlari = ASD_SAPMA_DETAY_BASLIKLARI.filter(b => secim === 'tumu' || b.key === secim);
+  const bugun = new Date(); bugun.setHours(0, 0, 0, 0);
+  const gunFarki = (basIso, bitIso) => {
+    const x = new Date(basIso + 'T00:00:00'), y = bitIso ? new Date(bitIso + 'T00:00:00') : bugun;
+    if (isNaN(x.getTime()) || isNaN(y.getTime())) return '';
+    return Math.max(0, Math.round((y.getTime() - x.getTime()) / 86400000));
+  };
+
+  const kolonlar = ['Numara', 'Tür', 'Açan', 'Kayıt Tarihi', 'Hammadde Adı', 'Hammadde Parti No', 'Açma Nedeni',
+                    'Aksiyon Sorumlusu', 'Termin Tarihi', 'Aksiyon Durumu', 'Kapanış (Tamamlanma) Tarihi', 'Kapatma Nedeni', 'Süre (gün)'];
+  let toplamKayit = 0;
+  const ozet = [];
+  const tablolar = baslikTanimlari.map(b => {
+    const kayitlar = getFilteredAsdSapmaKayitlari({
+      tur: { asd: b.tur === 'asd', sapma: b.tur === 'sapma' },
+      durum: { acik: b.durum === 'acik', kapali: b.durum === 'kapali' }
+    }).slice().sort((x, y) => (x.tarih || '').localeCompare(y.tarih || '')); // en eski kayit ustte
+    toplamKayit += kayitlar.length;
+    const satirlar = kayitlar.map(k => {
+      const ak = (state.actions || []).find(x => x.id === k.aksiyonId);
+      const kapali = b.durum === 'kapali';
+      const sure = k.tarih ? gunFarki(k.tarih, kapali ? (ak && ak.tamamlanmaTarihi) : '') : '';
+      return [
+        k.numara || '(numarasız)',
+        b.tur === 'sapma' ? 'Sapma' : 'ASD',
+        k.personelId ? getPersonName(k.personelId) : '-',
+        k.tarih ? formatDateSimpleTR(k.tarih) : '',
+        k.hammaddeAdi || '',
+        k.partiNo || '',
+        k.neden || '',
+        ak && ak.sahibiId ? getPersonName(ak.sahibiId) : '',
+        ak && ak.bitis ? formatDateSimpleTR(ak.bitis) : '',
+        ak ? ak.durum : 'Bağlı aksiyon yok',
+        ak && ak.tamamlanmaTarihi ? formatDateSimpleTR(ak.tamamlanmaTarihi) : '',
+        k.kapatmaNedeni || (ak && ak.kapatmaNedeni) || '',
+        sure === '' ? '' : (kapali && !(ak && ak.tamamlanmaTarihi) ? '-' : sure)
+      ];
+    });
+    ozet.push([b.ad, kayitlar.length]);
+    return { baslik: `${b.ad} (${kayitlar.length} kayıt)`, kolonlar, satirlar, toplam: null };
+  });
+
+  if (toplamKayit === 0) {
+    alert('Seçilen başlık ve filtrelerde detaylı rapor için kayıt bulunamadı.');
+    return;
+  }
+  if (secim === 'tumu') {
+    tablolar.unshift({ baslik: 'Özet', kolonlar: ['Başlık', 'Kayıt Sayısı'], satirlar: ozet, toplam: ['TOPLAM', toplamKayit] });
+  }
+
+  const f = state.asdSapmaFiltre;
+  const filtreNotu = [f.baslangic && `başlangıç ${formatDateSimpleTR(f.baslangic)}`, f.bitis && `bitiş ${formatDateSimpleTR(f.bitis)}`,
+                      f.numara && `numara "${f.numara}"`, f.hammaddeAdi && `hammadde "${f.hammaddeAdi}"`, f.partiNo && `parti no "${f.partiNo}"`].filter(Boolean).join(', ');
+  const baslik = `ASD / Sapma Detaylı Raporu — ${secim === 'tumu' ? 'Tüm Başlıklar' : baslikTanimlari[0].ad}`;
+  raporIndirVeyaYazdir({
+    format,
+    baslik: filtreNotu ? `${baslik} (filtre: ${filtreNotu})` : baslik,
+    tablolar,
+    altNot: 'Süre (gün): açık kayıtlarda kayıt tarihinden bugüne; kapalı kayıtlarda kayıt tarihinden aksiyonun tamamlanma tarihine kadar geçen gündür (tamamlanma tarihi bilinmeyen eski kapalı kayıtlarda "-"). Açma Nedeni, ASD/Sapma eklenirken yazılan nottur.',
+    dosyaAdi: `asd-sapma-detay-${secim}-${todayStampForFile()}`
+  });
 }
 
 function exportAsdSapmaExcel() {
