@@ -158,6 +158,29 @@
           <button type="submit" class="btn-primary">Aksiyon Ekle</button>
         </form>
 
+        <div class="katilim-toolbar katilim-rapor-toolbar" id="aksiyonRaporBar" style="margin-bottom:14px;">
+          <strong style="font-size:13px;color:var(--navy);">📄 Aksiyon Raporu:</strong>
+          <label>Kapsam:
+            <select id="aksiyonRaporKapsam">
+              <option value="tum">Tüm aksiyonlar (açık + tamamlanan + iptal)</option>
+              <option value="acik">Sadece açık aksiyonlar</option>
+              <option value="tamamlandi">Sadece tamamlananlar</option>
+              <option value="iptal">Sadece iptal edilenler</option>
+              <option value="termin">Termin uyarısı olanlar (yaklaşan / geciken)</option>
+            </select>
+          </label>
+          <label>Sorumlu:
+            <select id="aksiyonRaporSorumlu"></select>
+          </label>
+          <label>Açılış tarihi:
+            <input type="date" id="aksiyonRaporBaslangic" title="Bu tarihten sonra açılanlar">
+            –
+            <input type="date" id="aksiyonRaporBitis" title="Bu tarihe kadar açılanlar">
+          </label>
+          <button type="button" class="btn-small" id="aksiyonRaporExcelBtn">⬇ Excel İndir</button>
+          <button type="button" class="btn-small" id="aksiyonRaporPdfBtn">🖨 PDF / Yazdır</button>
+        </div>
+
         <table class="actions-table">
           <thead>
             <tr>

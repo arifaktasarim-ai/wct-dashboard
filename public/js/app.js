@@ -502,7 +502,8 @@ async function initAppAfterLogin() {
     ['initAyarlarForm', initAyarlarForm],
     ['initBolumOlusturForm', initBolumOlusturForm],
     ['initEkipmanForm', initEkipmanForm],
-    ['initKapaliAksiyonFiltre', initKapaliAksiyonFiltre]
+    ['initKapaliAksiyonFiltre', initKapaliAksiyonFiltre],
+    ['initAksiyonRapor', initAksiyonRapor]
   ];
   steps.forEach(([name, fn]) => {
     try {
@@ -3110,6 +3111,135 @@ function startTerminGunlukKontrol() {
   setTimeout(terminGunlukKontrol, 1500);
 }
 
+// ================== AKSIYON RAPORU (Excel / PDF) ==================
+function aksiyonRaporSorumluDoldur() {
+  const sel = document.getElementById('aksiyonRaporSorumlu');
+  if (!sel) return;
+  const secili = sel.value;
+  const personel = state.personelList || [];
+  const imza = String(personel.length);
+  if (sel.dataset.dolu !== imza || sel.options.length <= 1) {
+    sel.innerHTML = '<option value="">Tümü</option>' + personel.map(p => `<option value="${p.id}">${escapeHtml(p.ad)}</option>`).join('');
+    sel.dataset.dolu = imza;
+    sel.value = secili;
+  }
+}
+
+function initAksiyonRapor() {
+  const excel = document.getElementById('aksiyonRaporExcelBtn');
+  const pdf = document.getElementById('aksiyonRaporPdfBtn');
+  if (!excel || !pdf) return;
+  excel.addEventListener('click', () => aksiyonRaporuCikar('excel'));
+  pdf.addEventListener('click', () => aksiyonRaporuCikar('pdf'));
+  aksiyonRaporSorumluDoldur();
+}
+
+function aksiyonKaynakEtiketi(a) {
+  if (a.kaynakTur === 'asd') return 'ASD kaydı';
+  if (a.kaynakTur === 'sapma') return 'Sapma kaydı';
+  if (a.kaynakTur === 'ekipmanAriza') return 'Arızalı/Eksik Ekipman';
+  return 'Manuel';
+}
+
+function aksiyonRaporuCikar(format) {
+  const kapsam = document.getElementById('aksiyonRaporKapsam').value;
+  const sorumlu = document.getElementById('aksiyonRaporSorumlu').value;
+  const bas = document.getElementById('aksiyonRaporBaslangic').value;
+  const bit = document.getElementById('aksiyonRaporBitis').value;
+  const bugun = new Date(); bugun.setHours(0, 0, 0, 0);
+  const gunFarki = (basIso, bitIso) => {
+    const x = new Date(basIso + 'T00:00:00'), y = bitIso ? new Date(bitIso + 'T00:00:00') : bugun;
+    if (isNaN(x.getTime()) || isNaN(y.getTime())) return '';
+    return Math.max(0, Math.round((y.getTime() - x.getTime()) / 86400000));
+  };
+
+  const tumu = (state.actions || []).filter(a =>
+    (!sorumlu || a.sahibiId === sorumlu) &&
+    (!bas || (a.baslangic && a.baslangic >= bas)) &&
+    (!bit || (a.baslangic && a.baslangic <= bit)));
+
+  const acik = a => a.durum === 'Devam ediyor';
+  const terminUyarili = a => { const d = aksiyonTerminDurumu(a); return !!d && d.seviye !== 'normal'; };
+  const siralaAcik = (x, y) => ((x.bitis || '9999-12-31').localeCompare(y.bitis || '9999-12-31')) || (x.baslangic || '').localeCompare(y.baslangic || '');
+  const siralaKapali = (x, y) => (x.baslangic || '').localeCompare(y.baslangic || '');
+
+  const gruplar = [
+    { ad: 'Açık Aksiyonlar', liste: tumu.filter(acik).sort(siralaAcik), kapali: false, goster: ['tum', 'acik'] },
+    { ad: 'Termin Uyarısı Olan Açık Aksiyonlar', liste: tumu.filter(terminUyarili).sort(siralaAcik), kapali: false, goster: ['termin'] },
+    { ad: 'Tamamlanan Aksiyonlar', liste: tumu.filter(a => a.durum === 'Tamamlandı').sort(siralaKapali), kapali: true, goster: ['tum', 'tamamlandi'] },
+    { ad: 'İptal Edilen Aksiyonlar', liste: tumu.filter(a => a.durum === 'İptal').sort(siralaKapali), kapali: true, goster: ['tum', 'iptal'] }
+  ].filter(g => g.goster.includes(kapsam));
+
+  const kolonlar = ['Açılış Tarihi', 'Konu', 'Aksiyon / Eylem', 'Aksiyon Sorumlusu', 'Termin Tarihi', 'Tamamlanma Tarihi',
+                    'Durum', 'Kapatma Nedeni', 'Termin Bilgisi', 'Açık Kalma (gün)', 'Kaynak'];
+  const satirOlustur = (a, kapali) => {
+    let terminBilgisi = '';
+    let sure = '';
+    if (!kapali) {
+      if (a.bitis) {
+        const d = aksiyonTerminDurumu(a);
+        if (d) terminBilgisi = terminKalanMetni(d.kalan);
+        else {
+          const kalan = Math.round((new Date(a.bitis + 'T00:00:00').getTime() - bugun.getTime()) / 86400000);
+          if (!isNaN(kalan)) terminBilgisi = terminKalanMetni(kalan);
+        }
+      } else terminBilgisi = 'Termin girilmemiş';
+      sure = a.baslangic ? gunFarki(a.baslangic, '') : '';
+    } else {
+      if (a.durum === 'Tamamlandı' && a.tamamlanmaTarihi && a.bitis) {
+        const fark = Math.round((new Date(a.tamamlanmaTarihi + 'T00:00:00').getTime() - new Date(a.bitis + 'T00:00:00').getTime()) / 86400000);
+        terminBilgisi = fark <= 0 ? 'Zamanında' : `${fark} gün gecikmeli`;
+      }
+      sure = (a.baslangic && a.tamamlanmaTarihi) ? gunFarki(a.baslangic, a.tamamlanmaTarihi) : '-';
+    }
+    return [
+      a.baslangic ? formatDateSimpleTR(a.baslangic) : '',
+      a.konu || '',
+      a.baslik + (a.aciklama ? ' — ' + a.aciklama : ''),
+      a.sahibiId ? getPersonName(a.sahibiId) : '',
+      a.bitis ? formatDateSimpleTR(a.bitis) : '',
+      a.tamamlanmaTarihi ? formatDateSimpleTR(a.tamamlanmaTarihi) : '',
+      a.durum,
+      a.kapatmaNedeni || '',
+      terminBilgisi,
+      sure,
+      aksiyonKaynakEtiketi(a)
+    ];
+  };
+
+  const toplam = gruplar.reduce((s, g) => s + g.liste.length, 0);
+  if (toplam === 0) {
+    alert('Seçilen kapsam ve filtrelerde rapor için aksiyon bulunamadı.');
+    return;
+  }
+
+  const tablolar = gruplar.map(g => ({
+    baslik: `${g.ad} (${g.liste.length} kayıt)`,
+    kolonlar,
+    satirlar: g.liste.map(a => satirOlustur(a, g.kapali)),
+    toplam: null
+  }));
+  if (kapsam === 'tum') {
+    const gecikenAcik = tumu.filter(a => { const d = aksiyonTerminDurumu(a); return d && d.seviye === 'gecikti'; }).length;
+    tablolar.unshift({
+      baslik: 'Özet',
+      kolonlar: ['Başlık', 'Adet'],
+      satirlar: [...gruplar.map(g => [g.ad, g.liste.length]), ['Termini geçmiş açık aksiyon', gecikenAcik]],
+      toplam: ['TOPLAM AKSİYON', toplam]
+    });
+  }
+
+  const kapsamAdi = { tum: 'Tüm Aksiyonlar', acik: 'Açık Aksiyonlar', tamamlandi: 'Tamamlanan Aksiyonlar', iptal: 'İptal Edilen Aksiyonlar', termin: 'Termin Uyarısı Olan Aksiyonlar' }[kapsam];
+  const filtreler = [sorumlu && `sorumlu: ${getPersonName(sorumlu)}`, bas && `açılış ≥ ${formatDateSimpleTR(bas)}`, bit && `açılış ≤ ${formatDateSimpleTR(bit)}`].filter(Boolean).join(', ');
+  raporIndirVeyaYazdir({
+    format,
+    baslik: `Aksiyon Raporu — ${kapsamAdi}${filtreler ? ' (' + filtreler + ')' : ''}`,
+    tablolar,
+    altNot: 'Açık Kalma (gün): açık aksiyonlarda açılıştan bugüne; kapalı aksiyonlarda açılıştan tamamlanma tarihine kadar geçen gündür (tamamlanma tarihi bilinmeyen eski kayıtlarda "-"). Termin Bilgisi: açıklarda kalan/geciken gün; tamamlananlarda termine göre zamanında/gecikmeli durumu.',
+    dosyaAdi: `aksiyon-raporu-${kapsam}-${todayStampForFile()}`
+  });
+}
+
 function renderActions() {
   const acikTbody = document.getElementById('actionsTableBody');
   const kapaliTbody = document.getElementById('kapaliAksiyonlarTableBody');
@@ -3120,6 +3250,7 @@ function renderActions() {
 
   const kapaliFiltreli = filtreKapaliAksiyonlar(kapaliAksiyonlar);
   kapaliFiltreSahibiDoldur();
+  aksiyonRaporSorumluDoldur();
 
   if (kapaliBadge) {
     kapaliBadge.textContent = kapaliFiltreli.length === kapaliAksiyonlar.length
