@@ -1536,7 +1536,7 @@ async function katilimRaporuCikar(format) {
     const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
       <head><meta charset="UTF-8"></head>
       <body>
-        <h1 style="font-size:16px;">${escapeHtml(rapor.baslik)}</h1>
+        ${raporExcelFirmaHtml()}<h1 style="font-size:16px;">${escapeHtml(rapor.baslik)}</h1>
         <p>Oluşturulma: ${olusturma}</p>
         ${govde}
         <p>${escapeHtml(rapor.altNot)}</p>
@@ -1573,7 +1573,7 @@ async function katilimRaporuCikar(format) {
       </style>
     </head>
     <body>
-      <h1>${escapeHtml(rapor.baslik)}</h1>
+      ${raporLogoHtml()}<h1>${escapeHtml(rapor.baslik)}</h1>
       <p>Oluşturulma: ${olusturma}</p>
       ${govde}
       <p style="margin-top:12px;">${escapeHtml(rapor.altNot)}</p>
@@ -1581,7 +1581,7 @@ async function katilimRaporuCikar(format) {
     </html>`);
   win.document.close();
   win.focus();
-  setTimeout(() => { win.print(); }, 300);
+  raporYazdirResimleriBekle(win);
 }
 
 // Katilim verisi eski surumde duz string ('katildi'/'katilmadi'/'izinli') idi.
@@ -3463,6 +3463,27 @@ async function personelDetayRaporuCikar(format) {
   });
 }
 
+// ---- Rapor ust bilgisi: Ayarlar > Kurumsal Kimlik > Firma Logosu ----
+// PDF/yazdirma sayfalarinin sol ustunde firma logosu gosterilir. Excel (.xls) dosyalari
+// resim tasiyamadigi icin ayni yerde (sol ust) firma adi yazilir.
+function raporLogoHtml() {
+  const logo = (state.ayarlar && state.ayarlar.logoBase64) || '';
+  if (!logo) return '';
+  return `<img src="${logo}" alt="Firma Logosu" style="display:block;max-height:60px;max-width:240px;margin:0 0 10px 0;">`;
+}
+
+function raporExcelFirmaHtml() {
+  const ad = ((state.ayarlar && state.ayarlar.firmaAdi) || '').trim();
+  return ad ? `<p style="font-size:14px;"><b>${escapeHtml(ad)}</b></p>` : '';
+}
+
+// Logo gibi resimler yuklenmeden yazdirma penceresi acilmasin
+function raporYazdirResimleriBekle(win) {
+  const bekle = Array.from(win.document.images).map(img =>
+    img.complete ? Promise.resolve() : new Promise(res => { img.onload = img.onerror = res; }));
+  Promise.all(bekle).then(() => setTimeout(() => { win.print(); }, 200));
+}
+
 // Detay tablolarini Excel (.xls) olarak indirir veya yazdirma (PDF) penceresinde acar
 function raporIndirVeyaYazdir({ format, baslik, tablolar, altNot, dosyaAdi }) {
   const govde = tablolar.map(katilimRaporTabloHtml).join('');
@@ -3471,7 +3492,7 @@ function raporIndirVeyaYazdir({ format, baslik, tablolar, altNot, dosyaAdi }) {
     const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
       <head><meta charset="UTF-8"></head>
       <body>
-        <h1 style="font-size:16px;">${escapeHtml(baslik)}</h1>
+        ${raporExcelFirmaHtml()}<h1 style="font-size:16px;">${escapeHtml(baslik)}</h1>
         <p>Oluşturulma: ${olusturma}</p>
         ${govde}
         <p>${escapeHtml(altNot || '')}</p>
@@ -3506,7 +3527,7 @@ function raporIndirVeyaYazdir({ format, baslik, tablolar, altNot, dosyaAdi }) {
       </style>
     </head>
     <body>
-      <h1>${escapeHtml(baslik)}</h1>
+      ${raporLogoHtml()}<h1>${escapeHtml(baslik)}</h1>
       <p>Oluşturulma: ${olusturma}</p>
       ${govde}
       <p style="margin-top:12px;">${escapeHtml(altNot || '')}</p>
@@ -3514,7 +3535,7 @@ function raporIndirVeyaYazdir({ format, baslik, tablolar, altNot, dosyaAdi }) {
     </html>`);
   win.document.close();
   win.focus();
-  setTimeout(() => { win.print(); }, 300);
+  raporYazdirResimleriBekle(win);
 }
 
 // Disa aktarilan tablo: ekrandaki liste + Bolum/Gorev Yeri sutunu + TOPLAM satiri
@@ -3533,6 +3554,7 @@ function exportPersonelOzetExcel() {
   const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
     <head><meta charset="UTF-8"></head>
     <body>
+      ${raporExcelFirmaHtml()}
       <table border="1">
         <thead>
           <tr><th colspan="${t.kolonSayisi}">Personel Bazlı Özet — ${escapeHtml(etiket)}</th></tr>
@@ -3574,7 +3596,7 @@ function exportPersonelOzetPdf() {
       </style>
     </head>
     <body>
-      <h1>Personel Bazlı Özet — ${escapeHtml(etiket)}</h1>
+      ${raporLogoHtml()}<h1>Personel Bazlı Özet — ${escapeHtml(etiket)}</h1>
       <p>Oluşturulma: ${new Date().toLocaleString('tr-TR')} — ${t.satirSayisi} personel</p>
       <table>
         <thead>${t.baslik}</thead>
@@ -3584,7 +3606,7 @@ function exportPersonelOzetPdf() {
     </html>`);
   win.document.close();
   win.focus();
-  setTimeout(() => { win.print(); }, 300);
+  raporYazdirResimleriBekle(win);
 }
 
 // ================== ASD / SAPMA KAYITLARI (Ozet sayfasi: filtre + disa aktarma) ==================
@@ -4004,6 +4026,7 @@ function exportAsdSapmaExcel() {
   const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
     <head><meta charset="UTF-8"></head>
     <body>
+      ${raporExcelFirmaHtml()}
       <table border="1">
         <thead><tr><th>Numara</th><th>Tür</th><th>Açan</th><th>Tarih</th><th>Hammadde Adı</th><th>Hammadde Parti No</th><th>Açma Nedeni</th><th>Kapatma Nedeni</th><th>Bağlı Aksiyon Durumu</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="9">Kayıt yok</td></tr>'}</tbody>
@@ -4053,7 +4076,7 @@ function exportAsdSapmaPdf() {
       </style>
     </head>
     <body>
-      <h1>ASD / Sapma Kayıtları</h1>
+      ${raporLogoHtml()}<h1>ASD / Sapma Kayıtları</h1>
       <p>Oluşturulma: ${new Date().toLocaleString('tr-TR')} — ${kayitlar.length} kayıt</p>
       <table>
         <thead><tr><th>Numara</th><th>Tür</th><th>Açan</th><th>Tarih</th><th>Hammadde Adı</th><th>Hammadde Parti No</th><th>Açma Nedeni</th><th>Kapatma Nedeni</th><th>Bağlı Aksiyon Durumu</th></tr></thead>
@@ -4063,7 +4086,7 @@ function exportAsdSapmaPdf() {
     </html>`);
   win.document.close();
   win.focus();
-  setTimeout(() => { win.print(); }, 300);
+  raporYazdirResimleriBekle(win);
 }
 
 function showToast(message) {
